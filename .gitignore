@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Node
+node_modules/
+frontend/dist/
+
+# Runtime data (settings / cookies / history)
+data/
+
+# Bundled binaries
+tools/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log

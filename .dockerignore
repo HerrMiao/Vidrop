@@ -1,0 +1,16 @@
+.git
+.gitignore
+.vscode
+.idea
+data
+downloads
+node_modules
+frontend/node_modules
+frontend/dist
+tools
+**/__pycache__
+**/*.pyc
+*.log
+README.md
+start.bat
+start.sh

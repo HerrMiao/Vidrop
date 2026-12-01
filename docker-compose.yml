@@ -1,0 +1,29 @@
+name: vidrop
+
+services:
+  vidrop:
+    build: .
+    image: vidrop:latest
+    container_name: vidrop
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Shanghai
+      # 容器内下载目录（对应下面 downloads 挂载点）
+      VIDROP_DOWNLOAD_DIR: /downloads
+    volumes:
+      # 配置 / cookies / 历史记录，重建容器不丢
+      - ./data:/app/data
+      # 下载文件落盘到宿主机
+      - ./downloads:/downloads
+    # 仅供服务器本机调试，不对外暴露（对外统一走 Caddy）
+    ports:
+      - "127.0.0.1:8000:8000"
+    # 接入 Caddy 所在的现有网络，供 reverse_proxy vidrop:8000 使用
+    # 网络名用: docker inspect caddy --format '{{range $k,$v := .NetworkSettings.Networks}}{{$k}}{{end}}' 查询
+    networks:
+      - proxy
+
+networks:
+  proxy:
+    external: true
+    name: deleben_default
