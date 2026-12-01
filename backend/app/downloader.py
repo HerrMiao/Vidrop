@@ -86,6 +86,22 @@ def build_format_selector(height: Optional[int]) -> str:
     )
 
 
+def _stream_score(fmt: dict[str, Any]) -> tuple[float, float, float, int]:
+    """Same-stream ranking: prefer progressive http over HLS, then bitrate.
+
+    Preview (size estimate) and actual download both use this, so the quality
+    shown on screen matches the stream that gets downloaded.
+    """
+    proto = str(fmt.get("protocol") or "")
+    progressive = 1 if proto.startswith("http") and "m3u8" not in proto and "dash" not in proto else 0
+    tbr = (
+        float(fmt.get("tbr") or 0)
+        or float(fmt.get("vbr") or 0)
+        or float(fmt.get("abr") or 0)
+    )
+    return (progressive, tbr, float(fmt.get("fps") or 0), 1 if fmt.get("ext") == "mp4" else 0)
+
+
 def select_format(info: dict[str, Any], height: Optional[int]) -> tuple[str, Optional[int]]:
     """Pick a concrete format id for the requested height.
 
@@ -97,18 +113,9 @@ def select_format(info: dict[str, Any], height: Optional[int]) -> tuple[str, Opt
     if not formats:
         return "", None
 
-    def score(fmt: dict[str, Any]) -> tuple[float, float, int]:
-        return (
-            float(fmt.get("height") or 0),
-            float(fmt.get("tbr") or 0),
-            1 if fmt.get("ext") == "mp4" else 0,
-        )
-
-    videos = [f for f in formats if f.get("vcodec") not in (None, "none")]
-    muxed = [
-        f for f in videos if f.get("acodec") not in (None, "none") and f.get("height")
-    ]
-    video_only = [f for f in videos if f.get("acodec") in (None, "none") and f.get("height")]
+    videos = [f for f in formats if f.get("vcodec") not in (None, "none") and f.get("height")]
+    muxed = [f for f in videos if f.get("acodec") not in (None, "none")]
+    video_only = [f for f in videos if f.get("acodec") in (None, "none")]
     audios = [
         f
         for f in formats
@@ -120,14 +127,15 @@ def select_format(info: dict[str, Any], height: Optional[int]) -> tuple[str, Opt
     def pick(pool: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
         if not pool:
             return None
-        if not cap:
-            return max(pool, key=score)
-        below = [f for f in pool if int(f["height"]) <= cap]
-        if below:
-            # 请求的清晰度可用时取 ≤ 目标中的最高档
-            return max(below, key=score)
-        # 平台没有该档位时取最接近（最小）的一档，而不是最高档
-        return min(pool, key=score)
+        heights = sorted({int(f["height"]) for f in pool})
+        if not cap or cap >= heights[-1]:
+            target = heights[-1]
+        else:
+            below = [h for h in heights if h <= cap]
+            # 平台没有该档位时取最接近（最小）的一档，而不是最高档
+            target = below[-1] if below else heights[0]
+        same = [f for f in pool if int(f["height"]) == target]
+        return max(same, key=_stream_score)
 
     chosen = pick(muxed)
     if chosen:
@@ -136,18 +144,16 @@ def select_format(info: dict[str, Any], height: Optional[int]) -> tuple[str, Opt
     chosen = pick(video_only)
     if chosen:
         if audios:
-            best_audio = max(
-                audios, key=lambda f: (float(f.get("abr") or 0), float(f.get("tbr") or 0))
-            )
+            best_audio = max(audios, key=_stream_score)
             return f"{chosen['format_id']}+{best_audio['format_id']}", int(chosen["height"])
         # 没有独立音轨时放弃该档位，避免下载出无声视频
         if muxed:
-            best = max(muxed, key=score)
+            best = max(muxed, key=_stream_score)
             return str(best["format_id"]), int(best.get("height") or 0) or None
         return str(chosen["format_id"]), int(chosen["height"])
 
     if videos:
-        best = max(videos, key=score)
+        best = max(videos, key=_stream_score)
         return str(best["format_id"]), int(best.get("height") or 0) or None
     return "", None
 
@@ -196,11 +202,7 @@ def _extract_qualities(info: dict[str, Any]) -> tuple[list[dict[str, Any]], dict
         for f in formats
         if f.get("vcodec") in (None, "none") and f.get("acodec") not in (None, "none")
     ]
-    best_audio = max(
-        audio_formats,
-        key=lambda f: (f.get("abr") or 0, f.get("tbr") or 0, f.get("filesize") or 0),
-        default=None,
-    )
+    best_audio = max(audio_formats, key=_stream_score, default=None)
     best_audio_size = _estimate_size(best_audio, duration)
 
     best_by_height: dict[int, dict[str, Any]] = {}
@@ -209,21 +211,8 @@ def _extract_qualities(info: dict[str, Any]) -> tuple[list[dict[str, Any]], dict
         if not height or fmt.get("vcodec") in (None, "none"):
             continue
         height = int(height)
-        score = (
-            float(fmt.get("tbr") or 0),
-            float(fmt.get("fps") or 0),
-            1 if fmt.get("ext") == "mp4" else 0,
-        )
         current = best_by_height.get(height)
-        if current is None:
-            best_by_height[height] = fmt
-            continue
-        current_score = (
-            float(current.get("tbr") or 0),
-            float(current.get("fps") or 0),
-            1 if current.get("ext") == "mp4" else 0,
-        )
-        if score > current_score:
+        if current is None or _stream_score(fmt) > _stream_score(current):
             best_by_height[height] = fmt
 
     qualities: list[dict[str, Any]] = []
