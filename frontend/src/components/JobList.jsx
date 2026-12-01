@@ -29,7 +29,7 @@ function Thumb({ job }) {
   );
 }
 
-function JobCard({ job, onCancel, onDelete, onOpenFolder }) {
+function JobCard({ job, onCancel, onDelete, onOpenFolder, canReveal }) {
   const meta = STATUS_META[job.state] || STATUS_META.queued;
   const active = ACTIVE_STATES.includes(job.state);
   const percent = Math.min(100, Math.max(0, job.progress || 0));
@@ -123,10 +123,12 @@ function JobCard({ job, onCancel, onDelete, onOpenFolder }) {
             )}
             {job.state === 'completed' && (
               <>
-                <button type="button" className={actionCls} onClick={() => onOpenFolder(job.id)}>
-                  <FolderIcon className="h-3.5 w-3.5" />
-                  打开文件夹
-                </button>
+                {canReveal && (
+                  <button type="button" className={actionCls} onClick={() => onOpenFolder(job.id)}>
+                    <FolderIcon className="h-3.5 w-3.5" />
+                    打开文件夹
+                  </button>
+                )}
                 <a href={`/api/jobs/${job.id}/file`} className={actionCls}>
                   <DownloadIcon className="h-3.5 w-3.5" />
                   保存到本机
@@ -150,7 +152,7 @@ function JobCard({ job, onCancel, onDelete, onOpenFolder }) {
   );
 }
 
-export default function JobList({ jobs, onCancel, onDelete, onOpenFolder }) {
+export default function JobList({ jobs, onCancel, onDelete, onOpenFolder, canReveal = true }) {
   const activeCount = useMemo(
     () => jobs.filter((job) => ACTIVE_STATES.includes(job.state)).length,
     [jobs]
@@ -187,6 +189,7 @@ export default function JobList({ jobs, onCancel, onDelete, onOpenFolder }) {
             onCancel={onCancel}
             onDelete={onDelete}
             onOpenFolder={onOpenFolder}
+            canReveal={canReveal}
           />
         ))}
       </div>

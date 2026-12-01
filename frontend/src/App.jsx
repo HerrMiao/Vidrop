@@ -251,7 +251,13 @@ export default function App() {
           <VideoPreview video={preview} onDownload={handleDownload} submitting={submitting} />
         )}
 
-        <JobList jobs={jobs} onCancel={cancelJob} onDelete={deleteJob} onOpenFolder={openFolder} />
+        <JobList
+          jobs={jobs}
+          onCancel={cancelJob}
+          onDelete={deleteJob}
+          onOpenFolder={openFolder}
+          canReveal={health?.can_reveal !== false}
+        />
 
         <footer className="mt-16 text-center text-[11px] text-zinc-400 dark:text-zinc-600">
           本地运行 · 数据不上传 · 请遵守各平台的使用条款与版权规定

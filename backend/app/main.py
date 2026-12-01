@@ -86,6 +86,7 @@ def _settings_payload() -> dict[str, Any]:
             "ffmpeg_resolved": ffmpeg,
             "ytdlp_version": ytdlp_version(),
             "data_dir": str(DATA_DIR),
+            "can_reveal": _can_reveal(),
         }
     )
     return cfg
@@ -102,6 +103,7 @@ def health() -> dict[str, Any]:
         "ffmpeg": bool(ffmpeg),
         "ffmpeg_path": ffmpeg,
         "download_dir": cfg["download_dir"],
+        "can_reveal": _can_reveal(),
     }
 
 
@@ -175,6 +177,13 @@ def job_file(job_id: str) -> FileResponse:
         raise HTTPException(status_code=404, detail="文件已被移动或删除")
     media_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
     return FileResponse(path, filename=path.name, media_type=media_type)
+
+
+def _can_reveal() -> bool:
+    """Whether this host can open a file manager window (desktop session)."""
+    if sys.platform in ("win32", "darwin"):
+        return True
+    return bool(shutil.which("xdg-open"))
 
 
 def _reveal(path: Path) -> None:

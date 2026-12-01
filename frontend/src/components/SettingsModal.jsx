@@ -142,14 +142,16 @@ export default function SettingsModal({ open, settings, health, onClose, onRefre
                 placeholder="例如 C:\Users\me\Downloads\Videos"
                 className={inputCls}
               />
-              <button
-                type="button"
-                onClick={openDir}
-                title="打开文件夹"
-                className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-zinc-200 text-zinc-500 transition hover:bg-zinc-50 dark:border-white/10 dark:text-zinc-300 dark:hover:bg-white/10"
-              >
-                <FolderIcon className="h-[18px] w-[18px]" />
-              </button>
+              {health?.can_reveal !== false && (
+                <button
+                  type="button"
+                  onClick={openDir}
+                  title="打开文件夹"
+                  className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-zinc-200 text-zinc-500 transition hover:bg-zinc-50 dark:border-white/10 dark:text-zinc-300 dark:hover:bg-white/10"
+                >
+                  <FolderIcon className="h-[18px] w-[18px]" />
+                </button>
+              )}
             </div>
           </Section>
 
