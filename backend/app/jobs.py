@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import queue
 import threading
 import time
@@ -19,6 +20,20 @@ TERMINAL_STATES = {"completed", "error", "canceled"}
 ACTIVE_STATES = {"queued", "preparing", "downloading", "merging"}
 MAX_HISTORY = 120
 
+logger = logging.getLogger("vidrop.jobs")
+
+
+def _with_label(template: str, label: str) -> str:
+    """Insert the quality label (360p / mp3 ...) before the extension."""
+    if not label:
+        return template
+    suffix = f" ({label})"
+    marker = ".%(ext)s"
+    if marker in template:
+        head, _, tail = template.rpartition(marker)
+        return f"{head}{suffix}{marker}{tail}"
+    return f"{template}{suffix}"
+
 
 @dataclass
 class Job:
@@ -30,6 +45,7 @@ class Job:
     media_type: str = "video"  # video | audio
     height: Optional[int] = None
     audio_format: str = "mp3"
+    format_id: str = ""
     state: str = "queued"
     progress: float = 0.0
     speed: Optional[float] = None
@@ -53,6 +69,7 @@ class Job:
             "media_type": self.media_type,
             "height": self.height,
             "audio_format": self.audio_format,
+            "format_id": self.format_id,
             "state": self.state,
             "progress": round(float(self.progress or 0), 2),
             "speed": self.speed,
@@ -232,19 +249,9 @@ class JobManager:
         started = time.time()
         out_dir = Path(cfg["download_dir"]).expanduser()
         out_dir.mkdir(parents=True, exist_ok=True)
-        template = cfg.get("filename_template") or "%(title).100B [%(id)s].%(ext)s"
-        outtmpl = str(out_dir / template)
 
         opts = base_opts(cfg)
-        opts.update(
-            {
-                "outtmpl": outtmpl,
-                "noplaylist": True,
-                "progress_hooks": [lambda d: self._on_progress(job, d)],
-                "postprocessor_hooks": [lambda d: self._on_postprocess(job, d)],
-                "concurrent_fragment_downloads": 4,
-            }
-        )
+        info: dict[str, Any] = {}
         if job.media_type == "audio":
             opts["format"] = "bestaudio/best"
             opts["postprocessors"] = [
@@ -254,14 +261,43 @@ class JobManager:
                     "preferredquality": "192" if job.audio_format == "mp3" else "0",
                 }
             ]
+            label = job.audio_format
         else:
-            opts["format"] = self._video_format(job, cfg)
+            spec, info = self._probe_stream(job, cfg)
+            opts["format"] = spec
             opts["merge_output_format"] = "mp4"
+            label = f"{job.height}p" if job.height else ""
+
+        template = cfg.get("filename_template") or "%(title).100B [%(id)s].%(ext)s"
+        template = _with_label(template, label)
+        outtmpl = str(out_dir / template)
+        opts.update(
+            {
+                "outtmpl": outtmpl,
+                # 同名文件直接覆盖，不复用旧文件
+                "overwrites": True,
+                "noplaylist": True,
+                "progress_hooks": [lambda d: self._on_progress(job, d)],
+                "postprocessor_hooks": [lambda d: self._on_postprocess(job, d)],
+                "concurrent_fragment_downloads": 4,
+            }
+        )
+
+        video_id = str(info.get("id") or "")
+        if job.media_type == "video" and video_id and label:
+            self._purge_stale(out_dir, video_id, label)
+        logger.info(
+            "job %s start: format=%s height=%s outtmpl=%s",
+            job.id,
+            opts["format"],
+            job.height,
+            outtmpl,
+        )
 
         with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(job.url, download=True)
+            info = ydl.extract_info(job.url, download=True) or info
 
-        video_id = (info or {}).get("id") or ""
+        video_id = str((info or {}).get("id") or video_id)
         title = (info or {}).get("title")
         with self._lock:
             if title:
@@ -273,7 +309,7 @@ class JobManager:
                 job.updated_at = time.time()
                 return
             if not job.filepath:
-                job.filepath = self._guess_file(out_dir, video_id, started)
+                job.filepath = self._guess_file(out_dir, video_id, label, started)
             if job.filepath and Path(job.filepath).exists():
                 job.total_bytes = Path(job.filepath).stat().st_size
                 job.downloaded_bytes = job.total_bytes
@@ -283,8 +319,15 @@ class JobManager:
             job.eta = None
             job.error = ""
             job.updated_at = time.time()
+            logger.info(
+                "job %s done: format=%s file=%s size=%s",
+                job.id,
+                job.format_id,
+                job.filepath,
+                job.total_bytes,
+            )
 
-    def _video_format(self, job: Job, cfg: dict[str, Any]) -> str:
+    def _probe_stream(self, job: Job, cfg: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         """按真实格式列表精确挑选目标清晰度，失败时退回通用选择器。"""
         try:
             probe_opts = base_opts(cfg)
@@ -294,15 +337,33 @@ class JobManager:
             if isinstance(info, dict):
                 spec, actual = select_format(info, job.height)
                 if spec:
-                    if actual:
-                        with self._lock:
+                    with self._lock:
+                        if actual:
                             job.height = actual
-                    return spec
-        except Exception:  # noqa: BLE001
-            pass
-        return build_format_selector(job.height)
+                        job.format_id = spec
+                    return spec, info
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("job %s probe failed: %s", job.id, exc)
+        return build_format_selector(job.height), {}
 
-    def _guess_file(self, out_dir: Path, video_id: str, since: float) -> str:
+    def _purge_stale(self, out_dir: Path, video_id: str, label: str) -> None:
+        """删除同视频、同清晰度的旧文件，确保本次下载结果生效。"""
+        stem = f"[{video_id}] ({label})"
+        try:
+            for path in out_dir.iterdir():
+                if not path.is_file() or stem not in path.name:
+                    continue
+                if path.suffix in {".part", ".ytdl", ".temp"}:
+                    continue
+                try:
+                    path.unlink()
+                    logger.info("removed stale file: %s", path.name)
+                except OSError:
+                    pass
+        except OSError:
+            pass
+
+    def _guess_file(self, out_dir: Path, video_id: str, label: str, since: float) -> str:
         if not out_dir.exists():
             return ""
         candidates: list[Path] = []
@@ -311,6 +372,8 @@ class JobManager:
                 if not path.is_file() or path.name.endswith((".part", ".ytdl", ".temp")):
                     continue
                 if video_id and f"[{video_id}]" not in path.name:
+                    continue
+                if label and f"({label})" not in path.name:
                     continue
                 try:
                     if path.stat().st_mtime < since - 5:

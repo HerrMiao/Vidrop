@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import mimetypes
 import os
 import shutil
@@ -20,6 +21,11 @@ from .downloader import USER_AGENT, ffmpeg_path, friendly_error, parse_url, ytdl
 from .jobs import JobManager
 
 DIST_DIR = ROOT / "frontend" / "dist"
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
 
 app = FastAPI(title="Vidrop API", version="1.0.0")
 app.add_middleware(
