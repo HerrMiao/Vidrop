@@ -86,6 +86,72 @@ def build_format_selector(height: Optional[int]) -> str:
     )
 
 
+def select_format(info: dict[str, Any], height: Optional[int]) -> tuple[str, Optional[int]]:
+    """Pick a concrete format id for the requested height.
+
+    Returns (format_spec, actual_height). Unlike a pure format selector this
+    works on the real format list, so it never silently falls back to the
+    highest resolution when a platform lacks audio-only or muxed variants.
+    """
+    formats = info.get("formats") or []
+    if not formats:
+        return "", None
+
+    def score(fmt: dict[str, Any]) -> tuple[float, float, int]:
+        return (
+            float(fmt.get("height") or 0),
+            float(fmt.get("tbr") or 0),
+            1 if fmt.get("ext") == "mp4" else 0,
+        )
+
+    videos = [f for f in formats if f.get("vcodec") not in (None, "none")]
+    muxed = [
+        f for f in videos if f.get("acodec") not in (None, "none") and f.get("height")
+    ]
+    video_only = [f for f in videos if f.get("acodec") in (None, "none") and f.get("height")]
+    audios = [
+        f
+        for f in formats
+        if f.get("vcodec") in (None, "none") and f.get("acodec") not in (None, "none")
+    ]
+
+    cap = int(height) if height else None
+
+    def pick(pool: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
+        if not pool:
+            return None
+        if not cap:
+            return max(pool, key=score)
+        below = [f for f in pool if int(f["height"]) <= cap]
+        if below:
+            # 请求的清晰度可用时取 ≤ 目标中的最高档
+            return max(below, key=score)
+        # 平台没有该档位时取最接近（最小）的一档，而不是最高档
+        return min(pool, key=score)
+
+    chosen = pick(muxed)
+    if chosen:
+        return str(chosen["format_id"]), int(chosen["height"])
+
+    chosen = pick(video_only)
+    if chosen:
+        if audios:
+            best_audio = max(
+                audios, key=lambda f: (float(f.get("abr") or 0), float(f.get("tbr") or 0))
+            )
+            return f"{chosen['format_id']}+{best_audio['format_id']}", int(chosen["height"])
+        # 没有独立音轨时放弃该档位，避免下载出无声视频
+        if muxed:
+            best = max(muxed, key=score)
+            return str(best["format_id"]), int(best.get("height") or 0) or None
+        return str(chosen["format_id"]), int(chosen["height"])
+
+    if videos:
+        best = max(videos, key=score)
+        return str(best["format_id"]), int(best.get("height") or 0) or None
+    return "", None
+
+
 def _thumbnail(info: dict[str, Any]) -> str:
     thumb = info.get("thumbnail")
     if thumb:

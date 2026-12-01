@@ -13,7 +13,7 @@ import yt_dlp
 from yt_dlp.utils import DownloadCancelled
 
 from .config import HISTORY_PATH, SettingsStore
-from .downloader import base_opts, build_format_selector, friendly_error
+from .downloader import base_opts, build_format_selector, friendly_error, select_format
 
 TERMINAL_STATES = {"completed", "error", "canceled"}
 ACTIVE_STATES = {"queued", "preparing", "downloading", "merging"}
@@ -255,7 +255,7 @@ class JobManager:
                 }
             ]
         else:
-            opts["format"] = build_format_selector(job.height)
+            opts["format"] = self._video_format(job, cfg)
             opts["merge_output_format"] = "mp4"
 
         with yt_dlp.YoutubeDL(opts) as ydl:
@@ -266,6 +266,8 @@ class JobManager:
         with self._lock:
             if title:
                 job.title = title
+            if job.media_type == "video" and isinstance(info, dict) and info.get("height"):
+                job.height = int(info["height"])
             if job._cancel.is_set():
                 job.state = "canceled"
                 job.updated_at = time.time()
@@ -281,6 +283,24 @@ class JobManager:
             job.eta = None
             job.error = ""
             job.updated_at = time.time()
+
+    def _video_format(self, job: Job, cfg: dict[str, Any]) -> str:
+        """按真实格式列表精确挑选目标清晰度，失败时退回通用选择器。"""
+        try:
+            probe_opts = base_opts(cfg)
+            probe_opts.update({"skip_download": True, "noplaylist": True})
+            with yt_dlp.YoutubeDL(probe_opts) as probe:
+                info = probe.extract_info(job.url, download=False)
+            if isinstance(info, dict):
+                spec, actual = select_format(info, job.height)
+                if spec:
+                    if actual:
+                        with self._lock:
+                            job.height = actual
+                    return spec
+        except Exception:  # noqa: BLE001
+            pass
+        return build_format_selector(job.height)
 
     def _guess_file(self, out_dir: Path, video_id: str, since: float) -> str:
         if not out_dir.exists():
