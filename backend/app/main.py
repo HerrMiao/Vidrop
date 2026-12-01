@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import mimetypes
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -187,7 +188,12 @@ def _reveal(path: Path) -> None:
         args = ["open", "-R", str(path)] if path.exists() else ["open", str(path.parent)]
         subprocess.run(args, check=False)
     else:
-        subprocess.run(["xdg-open", str(path.parent)], check=False)
+        opener = shutil.which("xdg-open")
+        if not opener:
+            raise RuntimeError(
+                "当前为服务器环境（无桌面），无法打开文件夹；请点击任务卡片上的「保存到本机」把文件下载到你的电脑。"
+            )
+        subprocess.run([opener, str(path.parent)], check=False)
 
 
 @app.post("/api/jobs/{job_id}/open-folder")
@@ -198,6 +204,8 @@ def open_job_folder(job_id: str) -> dict[str, Any]:
     target = Path(job.filepath) if job.filepath else Path(store.get()["download_dir"])
     try:
         _reveal(target)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=500, detail=f"无法打开文件夹：{exc}") from exc
     return {"ok": True, "path": str(target)}
@@ -239,6 +247,8 @@ def open_download_dir() -> dict[str, Any]:
     try:
         directory.mkdir(parents=True, exist_ok=True)
         _reveal(directory)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=500, detail=f"无法打开文件夹：{exc}") from exc
     return {"ok": True, "path": str(directory)}
